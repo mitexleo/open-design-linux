@@ -117,6 +117,10 @@ jobs:
             echo "tag_exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # This fork replaces some upstream docs wholesale, so upstream's edits to
+      # them conflict on EVERY release rather than converging. Teaching the merge
+      # the fork's ownership keeps the sync automatic without hand-resolving the
+      # same two files each time.
       - name: Merge the upstream tag into the fork
         if: ${{ steps.check.outputs.needed == 'true' && steps.check.outputs.tag_exists == 'false' }}
         env:
@@ -134,9 +138,45 @@ jobs:
             exit 0
           fi
           base="$(git rev-parse HEAD)"
-          # A conflict here fails the job loudly and stops the release: we never
-          # publish Linux packages from a half-merged upstream tree.
-          git merge --no-commit --no-ff "$UPSTREAM_TAG"
+          # --no-commit so the fork-owned paths below can be settled before the
+          # merge is recorded. Any conflict NOT covered by that policy fails the
+          # job loudly and stops the release: we never publish Linux packages from
+          # a half-merged upstream tree.
+          if ! git merge --no-commit --no-ff "$UPSTREAM_TAG"; then
+            echo "merge reported conflicts; applying the fork-owned path policy" >&2
+          fi
+
+          # Anything that conflicted and is NOT a fork-owned doc is a real code
+          # conflict: fail now rather than let the loop below paper over it.
+          mapfile -t unmerged < <(git diff --name-only --diff-filter=U)
+          for path in "${unmerged[@]}"; do
+            case "$path" in
+              README.md|docs/i18n/README.*.md|TRANSLATIONS.md) ;;
+              *)
+                echo "upstream conflict outside the fork-owned doc policy: $path" >&2
+                exit 1
+                ;;
+            esac
+          done
+
+          # Fork-owned docs, enforced unconditionally rather than only when git
+          # happened to conflict. Upstream edits these every release and git can
+          # sometimes auto-merge them, which would silently splice upstream's
+          # product README into this packaging README.
+          #   README.md              -> rewritten as a Linux packaging README
+          #   docs/i18n/README.*.md  -> deleted (single-language packaging repo)
+          #   TRANSLATIONS.md        -> deleted with them
+          git checkout "$base" -- README.md
+          git add -- README.md
+          # `sort -u` because an unmerged path appears once per merge stage and a
+          # second `git rm` of the same path would fail the step.
+          while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            git rm -q -f -- "$path"
+            echo "kept $path deleted"
+          done < <(git ls-files -- 'docs/i18n/README.*.md' 'TRANSLATIONS.md' | sort -u)
+          echo "kept the fork's README.md"
+
           # Publish the fork's OWN workflow tree. This repo only watches releases
           # and builds Linux (everything upstream has been disabled here), and the
           # default GITHUB_TOKEN is not allowed to push any change under
@@ -149,6 +189,13 @@ jobs:
             git diff --name-only "$base" -- .github/workflows >&2
             exit 1
           fi
+
+          if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+            echo "still-unmerged paths remain; refusing to record the merge:" >&2
+            git diff --name-only --diff-filter=U >&2
+            exit 1
+          fi
+
           git commit --no-edit
 
       - name: Push the release trigger tag
