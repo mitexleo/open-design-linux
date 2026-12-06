@@ -470,11 +470,27 @@ export function resolveProductionInstallCommand(env: NodeJS.ProcessEnv): Product
   return { command: "npm", args: ["install", "--omit=dev", "--no-package-lock"] };
 }
 
+// The assembled-app install runs whatever dependency lifecycle scripts the
+// package manager allows. pnpm >= 10 blocks them all unless the workspace
+// allowlists them, so the containerized build (which goes through pnpm) never
+// runs onnxruntime-node's postinstall; a host build falls back to npm, which
+// does. That postinstall downloads a CUDA binary from a URL that 404s for
+// 1.21.1 and fails the whole build — which is how the Flatpak pass fails, since
+// flatpak-builder cannot run inside the electron-builder container.
+//
+// `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` is the flag onnxruntime's own install
+// script reads to skip exactly that download. It is deliberately narrower than
+// `--ignore-scripts`, which would also skip the better-sqlite3 and sharp
+// builds this tree needs.
+export const PRODUCTION_INSTALL_ENV: NodeJS.ProcessEnv = {
+  ONNXRUNTIME_NODE_INSTALL_CUDA: "skip",
+};
+
 async function runProductionInstall(appRoot: string): Promise<void> {
   const { command, args } = resolveProductionInstallCommand(process.env);
   await execFileAsync(command, args, {
     cwd: appRoot,
-    env: process.env,
+    env: { ...process.env, ...PRODUCTION_INSTALL_ENV },
   });
 }
 
