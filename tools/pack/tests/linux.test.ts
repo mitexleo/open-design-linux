@@ -69,6 +69,7 @@ import {
   renderFlatpakManifest,
   renderLinuxAppImageAppRun,
   renderLinuxPackagedMainEntry,
+  PRODUCTION_INSTALL_ENV,
   resolveLinuxElectronBuilderTargets,
   resolveLinuxLifecycleMode,
   resolveProductionInstallCommand,
@@ -591,6 +592,24 @@ describe("resolveProductionInstallCommand", () => {
       args: ["install", "--prod", "--no-lockfile", "--config.node-linker=hoisted"],
     });
     expect(resolved.command).not.toBe("npm");
+  });
+});
+
+describe("PRODUCTION_INSTALL_ENV", () => {
+  // The host (Flatpak) build installs through npm, which runs dependency
+  // lifecycle scripts, unlike pnpm >= 10. onnxruntime-node's postinstall
+  // downloads a CUDA binary whose 1.21.1 URL 404s, which failed the Flatpak
+  // bundle in run 47626276363 while deb/rpm/AppImage (built in the container)
+  // succeeded.
+  it("skips onnxruntime's CUDA download so the host install does not 404", () => {
+    expect(PRODUCTION_INSTALL_ENV.ONNXRUNTIME_NODE_INSTALL_CUDA).toBe("skip");
+  });
+
+  it("stays narrow: it does not disable lifecycle scripts wholesale", () => {
+    // --ignore-scripts would also skip better-sqlite3 and sharp, which the
+    // packaged app needs built.
+    expect(resolveProductionInstallCommand({}).args).not.toContain("--ignore-scripts");
+    expect(Object.keys(PRODUCTION_INSTALL_ENV)).toEqual(["ONNXRUNTIME_NODE_INSTALL_CUDA"]);
   });
 });
 
