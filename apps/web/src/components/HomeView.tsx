@@ -71,11 +71,12 @@ import {
   localizeSkillPrompt,
 } from '../i18n/content';
 import { fetchElevenLabsVoiceOptions } from '../providers/elevenlabs-voices';
-import { IMAGE_MODELS } from '../media/models';
+import { IMAGE_MODELS, VIDEO_MODELS } from '../media/models';
 import {
   mergeAihubmixImageModels,
   useAIHubMixImageModels,
 } from '../media/aihubmix-image-models';
+import { mergeVelaModels, useVelaMediaModels } from '../media/vela-models';
 import {
   daemonIsLive,
   dirExists,
@@ -151,6 +152,7 @@ import type { OnboardingEntry } from '../onboarding/onboarding-entry';
 import { AnimatePresence } from 'motion/react';
 import { DeepSeekV4FlashCampaign } from './DeepSeekV4FlashCampaign';
 import type { DeepSeekV4FlashCampaignAudience } from '../campaigns/deepseek-v4-flash';
+import { hostFolderPickerErrorMessage } from './host-folder-picker-error';
 
 export interface ActivePlugin {
   record: InstalledPluginRecord;
@@ -279,6 +281,12 @@ interface Props {
   onSubmit: (
     payload: PluginLoopSubmit,
   ) => Promise<boolean | 'blocked' | void> | boolean | 'blocked' | void;
+  // EntryShell checks this local cancellation witness during async preflight.
+  // Existing local/plugin submit callbacks retain their single payload argument.
+  onSubmitWithDraftGuard?: (
+    payload: PluginLoopSubmit,
+    isSubmitCurrent: () => boolean,
+  ) => Promise<boolean | 'blocked' | void> | boolean | 'blocked' | void;
   onOpenProject: (id: string, fileName?: string) => void;
   onBrowseRegistry?: () => void;
   onOpenIntegrations?: () => void;
@@ -310,7 +318,7 @@ interface Props {
   }) => boolean | void | Promise<boolean | void>;
   onRecommendationDismiss?: () => void;
   executionSwitcher?: ReactNode;
-  artifactUpgradeSlot?: ReactNode;
+  inviteSurface?: ReactNode;
   deepSeekV4FlashCampaignAudience?: DeepSeekV4FlashCampaignAudience;
   /** Real model switch for the campaign modal's paid 立即使用 CTA (D5).
    *  EntryShell owns the agent/model persistence callbacks; HomeView only
@@ -328,6 +336,7 @@ interface Props {
    * instance is a second HomeView, so it keeps its own draft rather than
    * fighting Home's over one piece of state.
    */
+  referralNotice?: ReactNode;
   variant?: 'page' | 'dock';
 }
 
@@ -503,6 +512,7 @@ export function HomeView({
   designSystemsLoading = false,
   defaultDesignSystemId = null,
   onSubmit,
+  onSubmitWithDraftGuard,
   onOpenProject,
   onBrowseRegistry,
   onOpenIntegrations,
@@ -519,11 +529,12 @@ export function HomeView({
   onRecommendationStart,
   onRecommendationDismiss,
   executionSwitcher,
-  artifactUpgradeSlot,
+  inviteSurface,
   deepSeekV4FlashCampaignAudience = 'unknown',
   onDeepSeekV4FlashCampaignUseNow,
   deepSeekV4FlashCampaignMetricsConsent = false,
   deepSeekV4FlashCampaignInstallationId = null,
+  referralNotice,
   variant = 'page',
 }: Props) {
   const { locale, t } = useI18n();
@@ -835,14 +846,24 @@ export function HomeView({
   // Composer in-flight guard: disables the send button, shows Sending…, and
   // swallows repeat clicks across the whole async create tail.
   const [sending, setSending] = useState(false);
+  const submitDraftRef = useRef({ prompt, stagedFiles });
+  submitDraftRef.current = { prompt, stagedFiles };
   const [elevenLabsVoices, setElevenLabsVoices] = useState<AudioVoiceOption[]>([]);
   const [elevenLabsVoicesLoading, setElevenLabsVoicesLoading] = useState(false);
-  // Live AIHubMix image catalogue merged into the home media composer's model
-  // picker (replaces the static aihubmix seeds when the fetch resolves).
+  // Live AIHubMix & Vela catalogues merged into the home media composer's model
+  // pickers (replacing static seeds when the live fetch resolves).
   const aihubmixImageModels = useAIHubMixImageModels();
+  const velaModels = useVelaMediaModels({
+    workspaceId: workspaceContext?.workspaceId,
+    accountKey: workspaceContextState.accountGeneration ?? workspaceContext?.workspaceMemberId,
+  });
   const composerImageModels = useMemo(
-    () => mergeAihubmixImageModels(IMAGE_MODELS, aihubmixImageModels),
-    [aihubmixImageModels],
+    () => mergeAihubmixImageModels(mergeVelaModels(IMAGE_MODELS, velaModels?.image ?? null), aihubmixImageModels),
+    [aihubmixImageModels, velaModels],
+  );
+  const composerVideoModels = useMemo(
+    () => mergeVelaModels(VIDEO_MODELS, velaModels?.video ?? null),
+    [velaModels],
   );
   const [elevenLabsVoicesLoaded, setElevenLabsVoicesLoaded] = useState(false);
   const [elevenLabsVoicesError, setElevenLabsVoicesError] = useState<string | null>(null);
@@ -1095,6 +1116,7 @@ export function HomeView({
         elevenLabsVoiceWarning,
         elevenLabsVoicesLoading,
         imageModels: composerImageModels,
+        videoModels: composerVideoModels,
       },
     );
     const nextRendered = renderPluginBriefTemplate(composer.queryTemplate, composer.inputs);
@@ -1126,7 +1148,7 @@ export function HomeView({
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [promptTemplates, elevenLabsVoices, elevenLabsVoiceWarning, elevenLabsVoicesLoading, composerImageModels]);
+  }, [promptTemplates, elevenLabsVoices, elevenLabsVoiceWarning, elevenLabsVoicesLoading, composerImageModels, composerVideoModels]);
 
   useEffect(() => {
     if (!pendingPromptFocusEndRef.current) return;
@@ -1975,37 +1997,8 @@ export function HomeView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingChipRestore, pluginsLoading, plugins, active, pendingPluginUseHandoff]);
 
-  // Seed only the page's first untouched visit. Restored drafts and host
-  // handoffs own their selection; a later clear must not re-run this default.
-  const [defaultTypeSettled, setDefaultTypeSettled] = useState(false);
-  const defaultTypePending = ownsComposerDraft && !defaultTypeSettled && !active;
-  useEffect(() => {
-    if (!ownsComposerDraft || defaultTypeSettled) return;
-    if (active || promptHandoff || pendingPluginUseHandoff || hasPendingHomeChip(variant)) {
-      setDefaultTypeSettled(true);
-      return;
-    }
-    if (pluginsLoading || pendingChipRestore) return;
-    setDefaultTypeSettled(true);
-    const chip = findChip('prototype');
-    if (chip?.action.kind !== 'apply-scenario') return;
-    const action = chip.action;
-    const record = plugins.find((plugin) => plugin.id === action.pluginId);
-    // A missing catalog entry must not lock the composer or invent a plugin.
-    // Explicit picks continue to report the normal missing-scenario error.
-    if (!record) return;
-    void usePlugin(record, undefined, {
-      chipId: chip.id,
-      projectKind: chip.action.projectKind,
-      inputs: chip.action.inputs,
-      projectMetadata: chip.action.projectMetadata ?? null,
-      suppressPromptUpdate: true,
-      focusPrompt: false,
-      deferApply: true,
-    });
-    // usePlugin reads this render's catalog/context; it is not an effect trigger.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ownsComposerDraft, defaultTypeSettled, active, promptHandoff, pendingPluginUseHandoff, variant, pluginsLoading, pendingChipRestore, plugins]);
+  // Natural-language entry has no implicit task selection.
+  const defaultTypePending = false;
 
   function addPluginContext(record: InstalledPluginRecord, nextPrompt: string | null) {
     setSelectedPluginContexts((prev) => {
@@ -2144,7 +2137,7 @@ export function HomeView({
     if (!extracted) return;
     const nextInputs = { ...active.inputs, ...extracted };
     const normalizedInputs = active.mediaSurface
-      ? normalizeHomeMediaInputs(active.mediaSurface, nextInputs, promptTemplates, elevenLabsVoices, composerImageModels)
+      ? normalizeHomeMediaInputs(active.mediaSurface, nextInputs, promptTemplates, elevenLabsVoices, composerImageModels, composerVideoModels)
       : nextInputs;
     const inputsValid = pluginInputsAreValid(active.inputFields, normalizedInputs);
     const inputsChanged = !inputsEqual(active.inputs, normalizedInputs);
@@ -2209,7 +2202,7 @@ export function HomeView({
       // auth gate and surface as a confusing late create-time failure.
       // Surface the host error instead and keep the existing working dir.
       setError(
-        `Couldn't open the folder picker (${'reason' in result ? result.reason : 'host unavailable'}). Please update OpenDesign and try again.`,
+        hostFolderPickerErrorMessage(result),
       );
       return null;
     }
@@ -2234,7 +2227,7 @@ export function HomeView({
       }
       if ('canceled' in result && result.canceled) return null;
       setError(
-        `Couldn't open the folder picker (${'reason' in result ? result.reason : 'host unavailable'}). Please update OpenDesign and try again.`,
+        hostFolderPickerErrorMessage(result),
       );
       return null;
     }
@@ -2249,13 +2242,14 @@ export function HomeView({
   function updateActiveInputs(next: Record<string, unknown>) {
     if (!active) return;
     const normalized = active.mediaSurface
-      ? normalizeHomeMediaInputs(active.mediaSurface, next, promptTemplates, elevenLabsVoices, composerImageModels)
+      ? normalizeHomeMediaInputs(active.mediaSurface, next, promptTemplates, elevenLabsVoices, composerImageModels, composerVideoModels)
       : next;
     const mediaComposer = active.mediaSurface
       ? buildHomeMediaComposer(active.mediaSurface, promptTemplates, normalized, elevenLabsVoices, {
           elevenLabsVoiceWarning,
           elevenLabsVoicesLoading,
           imageModels: composerImageModels,
+          videoModels: composerVideoModels,
         })
       : null;
     const inputFields = mediaComposer?.fields ?? active.inputFields;
@@ -2357,6 +2351,7 @@ export function HomeView({
                 elevenLabsVoiceWarning,
                 elevenLabsVoicesLoading,
                 imageModels: composerImageModels,
+                videoModels: composerVideoModels,
               },
             );
             void usePlugin(record, undefined, {
@@ -2600,6 +2595,7 @@ export function HomeView({
               elevenLabsVoiceWarning,
               elevenLabsVoicesLoading,
               imageModels: composerImageModels,
+              videoModels: composerVideoModels,
             },
           );
           requestActivePlugin(record, undefined, {
@@ -2820,6 +2816,9 @@ export function HomeView({
     // The send button disables itself while sending, but the Enter-to-send
     // path lands here directly — swallow re-entry during the in-flight window.
     if (sending || defaultTypePending) return;
+    const submittedDraft = { prompt, stagedFiles };
+    const isSubmitCurrent = () => submitDraftRef.current.prompt === submittedDraft.prompt
+      && submitDraftRef.current.stagedFiles === submittedDraft.stagedFiles;
     const trimmed = prompt.trim();
     if (!trimmed && stagedFiles.length === 0) return;
     // P0 ui_click area=chat_composer element=send_button. Fires before the
@@ -3007,7 +3006,7 @@ export function HomeView({
         examplePromptInfoRef.current != null && localStorage.getItem(examplePromptKey) == null
           ? examplePromptInfoRef.current
           : null;
-      const accepted = await onSubmit({
+      const payload: PluginLoopSubmit = {
         prompt: trimmed,
         pluginId: routedPluginId,
         ...(pluginSelectionProvenance ? { pluginSelectionProvenance } : {}),
@@ -3057,7 +3056,10 @@ export function HomeView({
         ...(contextLinkedDirs.length > 0 ? { linkedDirs: contextLinkedDirs } : {}),
         conversationMode: sessionMode,
         ...(examplePromptToSend ? { examplePromptContext: examplePromptToSend } : {}),
-      });
+      };
+      const accepted = onSubmitWithDraftGuard
+        ? await onSubmitWithDraftGuard(payload, isSubmitCurrent)
+        : await onSubmit(payload);
       if (accepted === false) {
         setError(t('home.createFailed'));
         return;
@@ -3147,6 +3149,8 @@ export function HomeView({
         />
       )}
       <HomeHero
+        referralNotice={referralNotice}
+        inviteSurface={variant === 'dock' ? undefined : inviteSurface}
         variant={variant}
         collapseSignal={collapseSignal}
         workspaceContext={workspaceContext}
@@ -3271,7 +3275,6 @@ export function HomeView({
         // third way to say the same thing, wedged between the two. The
         // recommendation engine and `RecommendedStartRegion` are left intact;
         // only this mount point is gone.
-        recommendationSlot={artifactUpgradeSlot}
       />
 
       {/* No 最近项目 grid under the hero on EITHER branch (OPEND-2683, per

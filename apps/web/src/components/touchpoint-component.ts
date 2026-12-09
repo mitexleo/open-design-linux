@@ -1,3 +1,4 @@
+import { getTopModalDialog } from "@open-design/components";
 import {
 	type TouchpointComponentV2Manifest as ContentPackageManifest,
 	TouchpointComponentV2ManifestSchema as contentPackageManifestSchema,
@@ -299,8 +300,10 @@ export class OpenDesignTouchpointElement extends TouchpointElementBase {
 		if (!style && this.shadowRoot) {
 			style = document.createElement("style");
 			style.dataset.velaTouchpointHost = "";
+			// Propagate --background via CSS custom properties above, but keep :host
+			// transparent so rounded/circular materials never show rectangular corner blocks.
 			style.textContent =
-				":host { color-scheme: var(--vela-touchpoint-theme); font-family: var(--vela-touchpoint-font-family); color: var(--foreground); background: var(--background); } *, *::before, *::after { box-sizing: border-box; }";
+				":host { color-scheme: var(--vela-touchpoint-theme); font-family: var(--vela-touchpoint-font-family); color: var(--foreground); background: transparent; } *, *::before, *::after { box-sizing: border-box; }";
 			this.shadowRoot.prepend(style);
 		}
 	}
@@ -566,7 +569,7 @@ export function resolveWebTouchpointLocale(
 ): string | undefined {
 	const normalized = requestedLocale.replace(/_/g, "-");
 	const baseLanguage = normalized.split("-")[0] ?? normalized;
-	const candidates = [normalized, baseLanguage, "en-US"];
+	const candidates = [normalized, baseLanguage, "en", "en-US"];
 	return candidates.find((candidate) => placementLocales.includes(candidate));
 }
 
@@ -665,34 +668,13 @@ function composedActiveElement(): Element | null {
 	return active;
 }
 
-const modalScrollLocks = new WeakMap<
-	HTMLElement,
-	{ count: number; overflow: string }
->();
+export { lockWebModalScroll as lockWebTouchpointModalScroll } from "./modal-scroll-lock";
 
-/** Keeps a concurrent CMS modal from releasing the host scroll lock owned by another modal. */
-export function lockWebTouchpointModalScroll(
-	body: HTMLElement = document.body,
-): () => void {
-	const existing = modalScrollLocks.get(body);
-	if (existing) {
-		existing.count += 1;
-	} else {
-		modalScrollLocks.set(body, { count: 1, overflow: body.style.overflow });
-		body.style.overflow = "hidden";
-	}
-	let released = false;
-	return () => {
-		if (released) return;
-		released = true;
-		const lock = modalScrollLocks.get(body);
-		if (!lock) return;
-		lock.count -= 1;
-		if (lock.count === 0) {
-			body.style.overflow = lock.overflow;
-			modalScrollLocks.delete(body);
-		}
-	};
+/** Share keyboard ownership with Dialog, including its CSS stacking order. */
+export function ownsWebTouchpointModalKeyboard(modal: HTMLElement | null): boolean {
+	if (!modal) return false;
+	const top = getTopModalDialog(modal.ownerDocument);
+	return !top || top === modal || top.contains(modal);
 }
 
 /**
@@ -702,14 +684,14 @@ export function lockWebTouchpointModalScroll(
  * content offers no control at all.
  */
 export function focusWebTouchpointModal(modal: HTMLElement | null) {
-	if (!modal) return;
+	if (!modal || !ownsWebTouchpointModalKeyboard(modal)) return;
 	// A control can still refuse focus (a style this check cannot see); the
 	// next one is tried, and the container keeps focus inside the modal last.
 	for (const candidate of composedFocusableElements(modal)) {
-		candidate.focus();
+		candidate.focus({ preventScroll: true });
 		if (composedActiveElement() === candidate) return;
 	}
-	modal.focus();
+	modal.focus({ preventScroll: true });
 }
 
 /** Keeps keyboard focus inside a host-owned modal without exposing host DOM to content. */
@@ -717,7 +699,7 @@ export function trapWebTouchpointModalFocus(
 	event: KeyboardEvent,
 	modal: HTMLElement | null,
 ) {
-	if (event.key !== "Tab" || !modal) return;
+	if (event.key !== "Tab" || !modal || !ownsWebTouchpointModalKeyboard(modal)) return;
 	const focusable = composedFocusableElements(modal);
 	const active = composedActiveElement();
 	const ordered = event.shiftKey ? [...focusable].reverse() : focusable;

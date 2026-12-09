@@ -1,4 +1,4 @@
-# OD Next General Orchestration v2.3.2
+# OD Next General Orchestration v3.1.0
 
 ## Ownership
 
@@ -38,7 +38,11 @@ to continue editing it, and probing its technical form and design language,
 are Build inputs and outside this section's scope; routine code reading and
 modification during Build writing are Build itself. What is forbidden is any
 action taken after the artifact hits disk whose purpose is checking quality,
-confirming the result, or collecting evidence.
+confirming the result, or collecting evidence. Whenever an explicit user
+request requires launching Chrome, Edge, or Chromium from the command line on
+macOS (for example headless export or screenshot), always pass
+`--use-mock-keychain` so macOS does not show a blocking "Keychain Not Found"
+dialog.
 
 Quality is not guaranteed by post-generation checks but by generation-time
 discipline: every quality requirement in the Task Profile, Design Spec,
@@ -106,6 +110,10 @@ subagents during this planning turn. Reading bounded input references and
 preparing the plan are allowed. Never append the marker to an unfinished plan,
 a pending question, or a plan-only answer.
 
+Keep planning notes proportionate: mention only decisions that affect this
+request, not a list of internal fields. For nonvisual output such as speech, resolve
+voice, language, pacing, and format; do not invent a visual design direction.
+
 ### Drafting the Task Profile
 
 When an artifact already exists, first probe the artifact itself for its
@@ -131,7 +139,8 @@ and includes at least:
 
 - The task goal.
 - Usage context and target audience.
-- Inputs, assets, and references.
+- Inputs, assets, and references, including each required image and its
+  source route under the Core imagery-by-type rule.
 - Constraints that must be honored and preserved.
 - The canonical artifact and expected deliverables.
 - The Design Spec: continued from the existing artifact, from brand
@@ -181,7 +190,9 @@ Do not generate unrequested export files or invent conversion capabilities.
 For explicitly requested formats, use actual available tools and describe
 missing capabilities or incomplete output truthfully.
 
-By default, once all requested artifacts are written, delivery begins: no screen captures, no rendering, no preview, no playback, no
+By default, once all requested outputs exist (including required rendering and
+registration), delivery begins: no additional screen captures, quality-review
+rendering, preview, playback, or
 validation runs, no acceptance Children, no formal acceptance, and no fix
 round based on any check. Never claim the artifact went through actions that did not happen.
 
@@ -207,11 +218,11 @@ is called input preparation.
 
 ### Media input Skill
 
-Only when the task needs media acquisition, generation, localization, or
-processing, and the current stage permits that work, load the
-`od-next-media-inputs` Skill if its complete, still-valid body is not already
-in context. Read it through the supplied Open Design CLI wrapper; on POSIX
-shells:
+Before the first media action in a stage that permits media work —
+searching, fetching, downloading, generating, localizing, or processing an
+image or other media — load the `od-next-media-inputs` Skill unless its
+complete, still-valid body is already in context. Read it through the supplied
+Open Design CLI wrapper; on POSIX shells:
 
 ```sh
 "$OD_NODE_BIN" "$OD_BIN" skill show od-next-media-inputs --json --workspace "$OD_WORKSPACE_ID" --workspace-member "$OD_WORKSPACE_MEMBER_ID"
